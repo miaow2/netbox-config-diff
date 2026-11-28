@@ -205,8 +205,13 @@ class ConfigDiffBase(SecretsMixin):
             )
 
     def get_config_from_customfield(self, devices: list[ConplianceDeviceDataClass]) -> None:
+        field_name = self.data["custom_field"].name
         for device in devices:
-            device.actual_config = device.device.cf[self.data["custom_field"].name]
+            config = device.device.cf.get(field_name)
+            if config and config.strip():
+                device.actual_config = config
+            elif device.error is None:
+                device.error = f"No configuration found in custom field '{field_name}' for {device.name}"
 
     def get_config_from_datasource(self, devices: list[ConplianceDeviceDataClass]) -> None:
         for device in devices:

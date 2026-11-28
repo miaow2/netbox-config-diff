@@ -1,10 +1,13 @@
 from typing import TYPE_CHECKING
 
 import pytest
+from core.models import ObjectType
 from dcim.models import Device
+from extras.models import CustomField
 from utilities.exceptions import AbortScript
 
 from netbox_config_diff.models import ConfigCompliance, ConplianceDeviceDataClass
+from netbox_config_diff.scripts.config_diff import ConfigDiffScript
 from tests.factories import ConfigComplianceFactory, DeviceFactory, PlatformSettingFactory
 
 if TYPE_CHECKING:
@@ -64,6 +67,45 @@ def test_device_data(mock_config_diff: "ConfigDiffBase", script_data_factory: "S
     assert Device.objects.first().platform.platform_setting.driver == devices[0].platform
     assert Device.objects.first().platform.platform_setting.command == devices[0].command
     assert Device.objects.first().platform.platform_setting.exclude_regex == devices[0].exclude_regex
+
+
+@pytest.mark.django_db()
+def test_custom_field_config_saves_results_for_all_devices() -> None:
+    custom_field = CustomField.objects.create(name="actual_config", type="longtext")
+    custom_field.object_types.add(ObjectType.objects.get_for_model(Device))
+    actual_config = "hostname actual"
+    configured_device = DeviceFactory.create(
+        config_template__template_code="hostname intended",
+        custom_field_data={custom_field.name: actual_config},
+    )
+    PlatformSettingFactory.create(platform=configured_device.platform, driver="cisco_iosxe")
+    devices_without_config = [
+        DeviceFactory.create(site=configured_device.site, platform=configured_device.platform, custom_field_data=data)
+        for data in ({}, {custom_field.name: None}, {custom_field.name: ""}, {custom_field.name: " \n"})
+    ]
+
+    ConfigDiffScript().run(
+        data={
+            "site": configured_device.site,
+            "role": None,
+            "devices": None,
+            "status": "active",
+            "data_source": None,
+            "custom_field": custom_field,
+        },
+        commit=True,
+    )
+
+    result = ConfigCompliance.objects.get(device=configured_device)
+    assert result.status == "diff"
+    assert result.actual_config == actual_config
+    assert "-hostname actual" in result.diff
+    assert "+hostname intended" in result.diff
+
+    for device in devices_without_config:
+        result = ConfigCompliance.objects.get(device=device)
+        assert result.status == "errored"
+        assert result.error == f"No configuration found in custom field '{custom_field.name}' for {device.name}"
 
 
 @pytest.mark.django_db()
